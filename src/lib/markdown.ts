@@ -111,7 +111,7 @@ export async function renderMermaid(container: HTMLElement, theme: 'light' | 'da
   const diagrams = container.querySelectorAll<HTMLElement>('pre code.language-mermaid')
   if (!diagrams.length) return
   const mermaid = (await import('mermaid')).default
-  mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: theme === 'dark' ? 'dark' : 'default' })
+  mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', htmlLabels: false, theme: theme === 'dark' ? 'dark' : 'default' })
   for (const [index, code] of [...diagrams].entries()) {
     const pre = code.closest('pre')
     if (!pre) continue

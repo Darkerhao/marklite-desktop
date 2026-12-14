@@ -1,0 +1,440 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { invoke } from '@tauri-apps/api/core'
+import { open } from '@tauri-apps/plugin-dialog'
+import { openUrl } from '@tauri-apps/plugin-opener'
+import {
+  BookOpen, FolderOpen, RefreshCw, Sun, Moon, Monitor, Search, List, ChevronDown,
+  ChevronUp, ChevronLeft, ChevronRight, Settings2, Maximize, Minimize, FileText,
+  Type, Clock3, CalendarDays, Check, Copy, PanelLeftClose, PanelRightClose,
+} from 'lucide-vue-next'
+import dayjs from 'dayjs'
+import { extractHeadings, renderMarkdown } from './lib/markdown'
+import { defaultSettings, type MarkdownDocument, type ReaderSettings, type RecentDocument } from './types'
+
+const document = ref<MarkdownDocument | null>(null)
+const recentDocuments = ref<RecentDocument[]>([])
+const settings = ref<ReaderSettings>({ ...defaultSettings })
+const headings = ref<ReturnType<typeof extractHeadings>>([])
+const renderedHtml = ref('')
+const activeHeading = ref('')
+const searchQuery = ref('')
+const searchMatches = ref(0)
+const searchIndex = ref(0)
+const readingProgress = ref(0)
+const tocCollapsed = ref(false)
+const infoCollapsed = ref(false)
+const imagePreview = ref('')
+const errorMessage = ref('')
+const copied = ref(false)
+const isFullscreen = ref(false)
+const preview = ref<HTMLElement>()
+let renderVersion = 0
+let refreshTimer: number | undefined
+let savePositionTimer: number | undefined
+let stopWatch: (() => void) | undefined
+let stopDragDrop: (() => void) | undefined
+let stopWindowResize: (() => void) | undefined
+
+const wordCount = computed(() => document.value?.content.replace(/\s/g, '').length ?? 0)
+const modifiedLabel = computed(() => document.value ? dayjs(document.value.modifiedAt).format('YYYY-MM-DD HH:mm') : '—')
+const zoomLabel = computed(() => `${Math.round(settings.value.fontSize / defaultSettings.fontSize * 100)}%`)
+const currentTheme = computed(() => settings.value.theme === 'system'
+  ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+  : settings.value.theme)
+
+watch(currentTheme, (theme) => document.documentElement.dataset.theme = theme, { immediate: true })
+watch(settings, (value) => {
+  void invoke('save_settings', { settings: value }).catch(() => undefined)
+}, { deep: true })
+
+async function loadSettings() {
+  try {
+    settings.value = { ...defaultSettings, ...await invoke<ReaderSettings>('load_settings') }
+    recentDocuments.value = await invoke<RecentDocument[]>('list_recent_documents')
+  } catch (error) {
+    errorMessage.value = readableError(error)
+  }
+}
+
+async function chooseDocument() {
+  const selected = await open({
+    multiple: false,
+    filters: [{ name: 'Markdown', extensions: ['md', 'markdown', 'mdown', 'mkd'] }],
+  })
+  if (typeof selected === 'string') await openDocument(selected)
+}
+
+async function openDocument(path: string, restorePosition = true) {
+  try {
+    errorMessage.value = ''
+    const opened = await invoke<MarkdownDocument>('read_document', { path })
+    document.value = opened
+    headings.value = extractHeadings(opened.content)
+    await renderDocument()
+    await invoke('remember_document', { path, name: opened.name, modifiedAt: opened.modifiedAt })
+    recentDocuments.value = await invoke<RecentDocument[]>('list_recent_documents')
+    await startWatching(path)
+    await nextTick()
+    if (restorePosition) {
+      const position = await invoke<number | null>('load_reading_position', { path }).catch(() => null)
+      if (position !== null && preview.value) preview.value.scrollTop = position
+    }
+  } catch (error) {
+    errorMessage.value = readableError(error)
+  }
+}
+
+async function renderDocument() {
+  if (!document.value) return
+  const version = ++renderVersion
+  const nextHtml = await renderMarkdown(document.value.content, parentPath(document.value.path))
+  if (version !== renderVersion) return
+  renderedHtml.value = nextHtml
+  headings.value = extractHeadings(document.value.content)
+  await nextTick()
+  await loadLocalImages()
+  updateProgress()
+  applySearch()
+}
+
+async function loadLocalImages() {
+  const images = preview.value?.querySelectorAll<HTMLImageElement>('img[data-local-path]') ?? []
+  await Promise.all([...images].map(async (image) => {
+    const path = image.dataset.localPath
+    if (!path) return
+    try {
+      image.src = await invoke<string>('read_local_image', { documentPath: document.value?.path, assetPath: path })
+      image.addEventListener('click', () => imagePreview.value = image.src, { once: true })
+    } catch {
+      image.classList.add('image-missing')
+      image.alt = `${image.alt}（无法读取）`
+    }
+  }))
+}
+
+async function startWatching(path: string) {
+  if (stopWatch) await stopWatch()
+  stopWatch = await getCurrentWindow().listen<string>('document-changed', (event) => {
+    if (event.payload !== path) return
+    window.clearTimeout(refreshTimer)
+    refreshTimer = window.setTimeout(() => openDocument(path, false), 300)
+  })
+  await invoke('watch_document', { path }).catch(() => undefined)
+}
+
+async function refreshDocument() {
+  if (document.value) await openDocument(document.value.path, false)
+}
+
+function updateProgress() {
+  const element = preview.value
+  if (!element) return
+  const max = element.scrollHeight - element.clientHeight
+  readingProgress.value = max <= 0 ? 100 : Math.round(element.scrollTop / max * 100)
+  const top = element.getBoundingClientRect().top
+  const visible = headings.value.filter((heading) => {
+    const target = element.querySelector<HTMLElement>(`#${CSS.escape(heading.id)}`)
+    return target && target.getBoundingClientRect().top <= top + 90
+  })
+  activeHeading.value = visible.at(-1)?.id ?? headings.value[0]?.id ?? ''
+  if (document.value) {
+    window.clearTimeout(savePositionTimer)
+    savePositionTimer = window.setTimeout(() => {
+      void invoke('save_reading_position', { path: document.value?.path, position: element.scrollTop })
+    }, 500)
+  }
+}
+
+function jumpTo(id: string) {
+  preview.value?.querySelector<HTMLElement>(`#${CSS.escape(id)}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+function applySearch() {
+  if (!preview.value) return
+  preview.value.querySelectorAll('mark.search-hit').forEach((mark) => {
+    mark.replaceWith(document.createTextNode(mark.textContent ?? ''))
+  })
+  const query = searchQuery.value.trim()
+  if (!query) {
+    searchMatches.value = 0
+    searchIndex.value = 0
+    return
+  }
+  const walker = window.document.createTreeWalker(preview.value, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) => node.parentElement?.closest('code, pre, .katex, script, style')
+      ? NodeFilter.FILTER_REJECT
+      : NodeFilter.FILTER_ACCEPT,
+  })
+  const textNodes: Text[] = []
+  while (walker.nextNode()) textNodes.push(walker.currentNode as Text)
+  let total = 0
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const matcher = new RegExp(escaped, 'gi')
+  for (const textNode of textNodes) {
+    const text = textNode.textContent ?? ''
+    matcher.lastIndex = 0
+    if (!matcher.test(text)) continue
+    matcher.lastIndex = 0
+    const fragment = window.document.createDocumentFragment()
+    let last = 0
+    for (const match of text.matchAll(matcher)) {
+      const index = match.index ?? 0
+      fragment.append(text.slice(last, index))
+      const mark = window.document.createElement('mark')
+      mark.className = 'search-hit'
+      mark.textContent = match[0]
+      fragment.append(mark)
+      last = index + match[0].length
+      total++
+    }
+    fragment.append(text.slice(last))
+    textNode.replaceWith(fragment)
+  }
+  searchMatches.value = total
+  searchIndex.value = total ? Math.min(searchIndex.value, total) : 0
+  if (total) selectSearchResult()
+}
+
+function selectSearchResult(direction = 1) {
+  const marks = [...(preview.value?.querySelectorAll<HTMLElement>('mark.search-hit') ?? [])]
+  if (!marks.length) return
+  searchIndex.value = ((searchIndex.value - 1 + direction + marks.length) % marks.length) + 1
+  marks.forEach((mark, index) => mark.classList.toggle('current', index === searchIndex.value - 1))
+  marks[searchIndex.value - 1]?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+
+function changeFont(amount: number) {
+  settings.value.fontSize = Math.max(13, Math.min(24, settings.value.fontSize + amount))
+}
+
+function toggleFullscreen() {
+  isFullscreen.value = !isFullscreen.value
+  void getCurrentWindow().setFullscreen(isFullscreen.value)
+}
+
+async function copyCode(event: MouseEvent) {
+  const target = event.target as HTMLElement
+  const button = target.closest<HTMLButtonElement>('[data-copy-code]')
+  if (!button) return
+  const code = button.parentElement?.querySelector('code')?.textContent ?? ''
+  await navigator.clipboard.writeText(code)
+  copied.value = true
+  window.setTimeout(() => copied.value = false, 1400)
+}
+
+function onPreviewClick(event: MouseEvent) {
+  const target = event.target as HTMLElement
+  const link = target.closest<HTMLAnchorElement>('a[href]')
+  if (!link) return
+  const href = link.getAttribute('href') ?? ''
+  if (/^https?:\/\//i.test(href)) {
+    event.preventDefault()
+    void openUrl(href)
+  }
+}
+
+function onKeydown(event: KeyboardEvent) {
+  const modifier = event.ctrlKey || event.metaKey
+  if (modifier && event.key.toLowerCase() === 'o') {
+    event.preventDefault()
+    void chooseDocument()
+  } else if (modifier && event.key.toLowerCase() === 'f') {
+    event.preventDefault()
+    document.querySelector<HTMLInputElement>('.search-input')?.focus()
+  } else if (modifier && event.key.toLowerCase() === 'r') {
+    event.preventDefault()
+    void refreshDocument()
+  } else if (modifier && (event.key === '+' || event.key === '=')) {
+    event.preventDefault()
+    changeFont(1)
+  } else if (modifier && event.key === '-') {
+    event.preventDefault()
+    changeFont(-1)
+  } else if (modifier && event.key === '0') {
+    event.preventDefault()
+    settings.value.fontSize = defaultSettings.fontSize
+  } else if (event.key === 'Escape' && isFullscreen.value) {
+    toggleFullscreen()
+  }
+}
+
+function onDrop(event: DragEvent) {
+  const path = event.dataTransfer?.files[0]
+  if (!path) return
+  const tauriPath = (path as File & { path?: string }).path
+  if (tauriPath) void openDocument(tauriPath)
+}
+
+async function onTauriDrop() {
+  const unlisten = await getCurrentWindow().onDragDropEvent((event) => {
+    if (event.payload.type === 'drop' && event.payload.paths.length) void openDocument(event.payload.paths[0])
+  })
+  stopDragDrop = unlisten
+}
+
+function parentPath(path: string) {
+  return path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')))
+}
+
+function readableError(error: unknown) {
+  const message = String(error)
+  if (message.includes('not found') || message.includes('不存在')) return '文件不存在或无法访问'
+  if (message.includes('unsupported') || message.includes('编码')) return '文件编码暂不支持，请另存为 UTF-8 后重试'
+  return message.includes('Tauri') ? '桌面服务暂不可用，请重新打开 MarkLite' : '无法打开此 Markdown 文件，请检查文件是否可读'
+}
+
+function closeImagePreview() { imagePreview.value = '' }
+
+onMounted(() => {
+  void loadSettings()
+  void onTauriDrop()
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('resize', updateProgress)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('resize', updateProgress)
+  if (stopWatch) void stopWatch()
+  if (stopDragDrop) stopDragDrop()
+  void invoke('stop_watching').catch(() => undefined)
+  window.clearTimeout(refreshTimer)
+  window.clearTimeout(savePositionTimer)
+})
+</script>
+
+<template>
+  <div class="app-shell" :class="{ 'is-fullscreen': isFullscreen, 'toc-hidden': !settings.showToc, 'info-hidden': !settings.showInfo }" @dragover.prevent @drop.prevent="onDrop">
+    <header class="topbar">
+      <div class="brand-area">
+        <div class="brand-mark"><BookOpen :size="19" :stroke-width="2.5" /></div>
+        <span class="brand-name">MarkLite</span>
+        <button class="icon-button panel-trigger" title="显示或隐藏目录" @click="settings.showToc = !settings.showToc"><PanelLeftClose :size="17" /></button>
+      </div>
+      <div class="toolbar">
+        <button class="toolbar-button" @click="chooseDocument"><FolderOpen :size="19" /><span>打开文件</span></button>
+        <button class="toolbar-button" :disabled="!document" @click="refreshDocument"><RefreshCw :size="18" /><span>刷新</span></button>
+        <span class="toolbar-divider" />
+        <div class="theme-switch" aria-label="显示主题">
+          <button :class="{ selected: settings.theme === 'light' }" title="亮色" @click="settings.theme = 'light'"><Sun :size="18" /></button>
+          <button :class="{ selected: settings.theme === 'dark' }" title="暗色" @click="settings.theme = 'dark'"><Moon :size="17" /></button>
+          <button :class="{ selected: settings.theme === 'system' }" title="跟随系统" @click="settings.theme = 'system'"><Monitor :size="16" /></button>
+        </div>
+        <div class="search-box">
+          <Search :size="18" />
+          <input v-model="searchQuery" class="search-input" placeholder="搜索文档内容..." @input="applySearch" @keydown.enter.prevent="selectSearchResult(1)" />
+          <span v-if="searchQuery" class="search-count">{{ searchMatches ? `${searchIndex}/${searchMatches}` : '无结果' }}</span>
+          <kbd v-else>Ctrl + F</kbd>
+        </div>
+        <button class="icon-button toolbar-settings" title="隐藏阅读设置" @click="settings.showInfo = !settings.showInfo"><Settings2 :size="19" /></button>
+      </div>
+      <div class="window-actions">
+        <button title="最小化" @click="getCurrentWindow().minimize()"><span class="minimize-icon" /></button>
+        <button title="最大化" @click="getCurrentWindow().toggleMaximize()"><span class="maximize-icon" /></button>
+        <button class="close-window" title="关闭" @click="getCurrentWindow().close()"><span /></button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside v-if="settings.showToc" class="toc-panel" :class="{ collapsed: tocCollapsed }">
+        <div class="panel-heading">
+          <button class="panel-heading-title" @click="tocCollapsed = !tocCollapsed"><List :size="19" /><span>目录</span></button>
+          <button class="icon-button subtle-button" :title="tocCollapsed ? '展开目录' : '收起目录'" @click="tocCollapsed = !tocCollapsed"><ChevronDown v-if="!tocCollapsed" :size="18" /><ChevronUp v-else :size="18" /></button>
+        </div>
+        <nav v-if="!tocCollapsed && headings.length" class="toc-list">
+          <button v-for="heading in headings" :key="heading.id" class="toc-item" :class="[`level-${heading.level}`, { active: activeHeading === heading.id }]" :style="{ '--level': heading.level - 1 }" @click="jumpTo(heading.id)">{{ heading.text }}</button>
+        </nav>
+        <div v-else-if="!tocCollapsed" class="toc-empty">打开文档后显示目录</div>
+        <div v-if="!tocCollapsed" class="toc-brand-card">
+          <div class="toc-brand-logo"><FileText :size="20" /></div>
+          <div><strong>MarkLite</strong><p>专注 Markdown，极致阅读体验</p></div>
+          <div class="mountain-art" aria-hidden="true"><span /><span /><span /></div>
+        </div>
+      </aside>
+
+      <section class="reading-column">
+        <div v-if="!document" class="welcome-view">
+          <div class="welcome-icon"><BookOpen :size="29" /></div>
+          <h1>让阅读回归专注</h1>
+          <p>打开 Markdown 文件，开始沉浸阅读。</p>
+          <button class="primary-button" @click="chooseDocument"><FolderOpen :size="18" />打开 Markdown 文件</button>
+          <div class="recent-list" v-if="recentDocuments.length">
+            <div class="recent-heading">最近打开</div>
+            <button v-for="item in recentDocuments.slice(0, 5)" :key="item.id" class="recent-item" @click="openDocument(item.path)">
+              <FileText :size="17" /><span>{{ item.name }}</span><time>{{ dayjs(item.modifiedAt).format('MM-DD HH:mm') }}</time>
+            </button>
+          </div>
+          <span class="welcome-hint">支持 .md · .markdown · 拖拽文件即可打开</span>
+        </div>
+
+        <template v-else>
+          <div v-if="errorMessage" class="error-banner"><span>{{ errorMessage }}</span><button @click="errorMessage = ''">关闭</button></div>
+          <article
+            ref="preview"
+            class="markdown-preview"
+            :style="{ '--reader-width': `${settings.contentWidth}px`, '--reader-font-size': `${settings.fontSize}px` }"
+            v-html="renderedHtml"
+            @scroll.passive="updateProgress"
+            @click="onPreviewClick"
+            @click.capture="copyCode"
+          />
+        </template>
+      </section>
+
+      <aside v-if="settings.showInfo" class="info-panel" :class="{ collapsed: infoCollapsed }">
+        <div class="panel-heading">
+          <button class="panel-heading-title" @click="infoCollapsed = !infoCollapsed"><Settings2 :size="19" /><span>阅读设置</span></button>
+          <button class="icon-button subtle-button" :title="infoCollapsed ? '展开设置' : '收起设置'" @click="infoCollapsed = !infoCollapsed"><ChevronDown v-if="!infoCollapsed" :size="18" /><ChevronUp v-else :size="18" /></button>
+        </div>
+        <template v-if="!infoCollapsed">
+          <div class="setting-section">
+            <h3>显示模式</h3>
+            <div class="segmented-control theme-options">
+              <button :class="{ selected: settings.theme === 'light' }" @click="settings.theme = 'light'"><Sun :size="16" />亮色</button>
+              <button :class="{ selected: settings.theme === 'dark' }" @click="settings.theme = 'dark'"><Moon :size="16" />暗色</button>
+              <button :class="{ selected: settings.theme === 'system' }" @click="settings.theme = 'system'"><Monitor :size="15" />跟随系统</button>
+            </div>
+          </div>
+          <div class="setting-section">
+            <h3>字体大小</h3>
+            <div class="segmented-control font-options">
+              <button @click="changeFont(-1)">A-</button><button class="font-current" @click="settings.fontSize = defaultSettings.fontSize">A</button><button @click="changeFont(1)">A+</button>
+            </div>
+          </div>
+          <div class="setting-section width-setting">
+            <div class="setting-label"><h3>阅读宽度</h3><span>{{ settings.contentWidth }}px</span></div>
+            <input v-model.number="settings.contentWidth" type="range" min="640" max="1120" step="20" />
+          </div>
+          <div class="setting-section progress-section">
+            <div class="setting-label"><h3>阅读进度</h3><span>{{ headings.length ? `${headings.findIndex(item => item.id === activeHeading) + 1} / ${headings.length}` : '—' }}</span></div>
+            <div class="progress-value"><strong>{{ readingProgress }}%</strong></div>
+            <div class="progress-track"><span :style="{ width: `${readingProgress}%` }" /></div>
+          </div>
+          <div class="document-info">
+            <h3>文档信息</h3>
+            <div class="info-row"><FileText :size="17" /><span>文件名</span><strong :title="document?.name">{{ document?.name ?? '—' }}</strong></div>
+            <div class="info-row"><Type :size="17" /><span>字数</span><strong>{{ wordCount.toLocaleString() }}</strong></div>
+            <div class="info-row"><Clock3 :size="17" /><span>编码</span><strong>{{ document?.encoding ?? '—' }}</strong></div>
+            <div class="info-row"><CalendarDays :size="17" /><span>修改时间</span><strong>{{ modifiedLabel }}</strong></div>
+          </div>
+          <div class="supported-info">
+            <h3>支持格式</h3>
+            <div v-for="feature in ['表格 / 任务列表', '代码高亮', '数学公式', 'Mermaid 图表', '本地图片']" :key="feature"><Check :size="17" />{{ feature }}</div>
+          </div>
+          <button class="hide-panel-button" @click="settings.showInfo = false"><PanelRightClose :size="16" />隐藏面板</button>
+        </template>
+      </aside>
+    </main>
+
+    <footer class="statusbar">
+      <div class="status-file"><FileText :size="16" /><span>{{ document?.name ?? '未打开文件' }}</span></div>
+      <div class="status-meta"><span>{{ wordCount.toLocaleString() }} 字</span><i /><span>阅读进度：{{ readingProgress }}%</span><i /><button @click="changeFont(1)">{{ zoomLabel }} <ChevronDown :size="14" /></button></div>
+    </footer>
+
+    <div v-if="errorMessage && !document" class="toast-message">{{ errorMessage }}</div>
+    <div v-if="imagePreview" class="image-overlay" @click.self="closeImagePreview" @keydown.esc="closeImagePreview"><button class="image-close" @click="closeImagePreview">×</button><img :src="imagePreview" alt="图片预览" /></div>
+    <div v-if="copied" class="copy-feedback"><Copy :size="15" />已复制代码</div>
+  </div>
+</template>

@@ -45,6 +45,9 @@ markdown.renderer.rules.fence = (tokens, index) => {
   return `<pre class="code-block"><div class="code-label">${markdown.utils.escapeHtml(language)}</div><code class="language-${markdown.utils.escapeHtml(language)}">${markdown.utils.escapeHtml(token.content)}</code></pre>`
 }
 
+markdown.renderer.rules.table_open = () => '<div class="table-scroll"><table>'
+markdown.renderer.rules.table_close = () => '</table></div>'
+
 export function extractHeadings(source: string) {
   slugCounts.clear()
   const tokens = markdown.parse(source, {})

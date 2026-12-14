@@ -1,16 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { invoke } from '@tauri-apps/api/core'
-import { open } from '@tauri-apps/plugin-dialog'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import {
   BookOpen, FolderOpen, RefreshCw, Sun, Moon, Monitor, Search, List, ChevronDown,
-  ChevronUp, ChevronLeft, ChevronRight, Settings2, Maximize, Minimize, FileText,
+  ChevronUp, Settings2, FileText,
   Type, Clock3, CalendarDays, Check, Copy, PanelLeftClose, PanelRightClose,
 } from 'lucide-vue-next'
 import dayjs from 'dayjs'
-import { extractHeadings, renderMarkdown } from './lib/markdown'
+import { extractHeadings, renderMarkdown, renderMermaid } from './lib/markdown'
 import { defaultSettings, type MarkdownDocument, type ReaderSettings, type RecentDocument } from './types'
 
 const document = ref<MarkdownDocument | null>(null)
@@ -35,7 +34,7 @@ let refreshTimer: number | undefined
 let savePositionTimer: number | undefined
 let stopWatch: (() => void) | undefined
 let stopDragDrop: (() => void) | undefined
-let stopWindowResize: (() => void) | undefined
+let stopOpenRequest: (() => void) | undefined
 
 const wordCount = computed(() => document.value?.content.replace(/\s/g, '').length ?? 0)
 const modifiedLabel = computed(() => document.value ? dayjs(document.value.modifiedAt).format('YYYY-MM-DD HH:mm') : '—')
@@ -44,12 +43,16 @@ const currentTheme = computed(() => settings.value.theme === 'system'
   ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
   : settings.value.theme)
 
-watch(currentTheme, (theme) => document.documentElement.dataset.theme = theme, { immediate: true })
+watch(currentTheme, (theme) => {
+  globalThis.document.documentElement.dataset.theme = theme
+  if (document.value) void renderDocument()
+}, { immediate: true })
 watch(settings, (value) => {
   void invoke('save_settings', { settings: value }).catch(() => undefined)
 }, { deep: true })
 
 async function loadSettings() {
+  if (!isTauri()) return
   try {
     settings.value = { ...defaultSettings, ...await invoke<ReaderSettings>('load_settings') }
     recentDocuments.value = await invoke<RecentDocument[]>('list_recent_documents')
@@ -59,41 +62,58 @@ async function loadSettings() {
 }
 
 async function chooseDocument() {
-  const selected = await open({
-    multiple: false,
-    filters: [{ name: 'Markdown', extensions: ['md', 'markdown', 'mdown', 'mkd'] }],
-  })
-  if (typeof selected === 'string') await openDocument(selected)
+  try {
+    const opened = await invoke<MarkdownDocument | null>('open_document_dialog')
+    if (opened) await acceptDocument(opened)
+  } catch (error) {
+    errorMessage.value = readableError(error)
+  }
 }
 
 async function openDocument(path: string, restorePosition = true) {
   try {
     errorMessage.value = ''
     const opened = await invoke<MarkdownDocument>('read_document', { path })
-    document.value = opened
-    headings.value = extractHeadings(opened.content)
-    await renderDocument()
-    await invoke('remember_document', { path, name: opened.name, modifiedAt: opened.modifiedAt })
-    recentDocuments.value = await invoke<RecentDocument[]>('list_recent_documents')
-    await startWatching(path)
-    await nextTick()
-    if (restorePosition) {
-      const position = await invoke<number | null>('load_reading_position', { path }).catch(() => null)
-      if (position !== null && preview.value) preview.value.scrollTop = position
-    }
+    await acceptDocument(opened, restorePosition)
   } catch (error) {
     errorMessage.value = readableError(error)
+  }
+}
+
+async function openRecent(id: string) {
+  try {
+    const opened = await invoke<MarkdownDocument>('read_recent_document', { id })
+    await acceptDocument(opened)
+  } catch (error) {
+    errorMessage.value = readableError(error)
+  }
+}
+
+async function acceptDocument(opened: MarkdownDocument, restorePosition = true) {
+  errorMessage.value = ''
+  document.value = opened
+  headings.value = extractHeadings(opened.content)
+  await renderDocument()
+  await invoke('remember_document', { path: opened.path, name: opened.name, modifiedAt: opened.modifiedAt }).catch(() => undefined)
+  recentDocuments.value = await invoke<RecentDocument[]>('list_recent_documents').catch(() => recentDocuments.value)
+  await startWatching(opened.path)
+  await nextTick()
+  if (restorePosition) {
+    const position = await invoke<number | null>('load_reading_position', { path: opened.path }).catch(() => null)
+    if (position !== null && preview.value) preview.value.scrollTop = position
   }
 }
 
 async function renderDocument() {
   if (!document.value) return
   const version = ++renderVersion
-  const nextHtml = await renderMarkdown(document.value.content, parentPath(document.value.path))
+  const nextHtml = await renderMarkdown(document.value.content, currentTheme.value)
   if (version !== renderVersion) return
   renderedHtml.value = nextHtml
   headings.value = extractHeadings(document.value.content)
   await nextTick()
+  if (preview.value) await renderMermaid(preview.value, currentTheme.value)
+  await addCodeCopyButtons()
   await loadLocalImages()
   updateProgress()
   applySearch()
@@ -112,6 +132,19 @@ async function loadLocalImages() {
       image.alt = `${image.alt}（无法读取）`
     }
   }))
+}
+
+async function addCodeCopyButtons() {
+  if (!preview.value) return
+  preview.value.querySelectorAll('pre.shiki').forEach((block) => {
+    if (block.querySelector('[data-copy-code]')) return
+    const button = globalThis.document.createElement('button')
+    button.type = 'button'
+    button.className = 'code-copy-button'
+    button.dataset.copyCode = 'true'
+    button.textContent = '复制'
+    block.append(button)
+  })
 }
 
 async function startWatching(path: string) {
@@ -154,7 +187,7 @@ function jumpTo(id: string) {
 function applySearch() {
   if (!preview.value) return
   preview.value.querySelectorAll('mark.search-hit').forEach((mark) => {
-    mark.replaceWith(document.createTextNode(mark.textContent ?? ''))
+    mark.replaceWith(globalThis.document.createTextNode(mark.textContent ?? ''))
   })
   const query = searchQuery.value.trim()
   if (!query) {
@@ -242,7 +275,7 @@ function onKeydown(event: KeyboardEvent) {
     void chooseDocument()
   } else if (modifier && event.key.toLowerCase() === 'f') {
     event.preventDefault()
-    document.querySelector<HTMLInputElement>('.search-input')?.focus()
+    globalThis.document.querySelector<HTMLInputElement>('.search-input')?.focus()
   } else if (modifier && event.key.toLowerCase() === 'r') {
     event.preventDefault()
     void refreshDocument()
@@ -255,6 +288,9 @@ function onKeydown(event: KeyboardEvent) {
   } else if (modifier && event.key === '0') {
     event.preventDefault()
     settings.value.fontSize = defaultSettings.fontSize
+  } else if (modifier && event.shiftKey && event.key.toLowerCase() === 'f') {
+    event.preventDefault()
+    toggleFullscreen()
   } else if (event.key === 'Escape' && isFullscreen.value) {
     toggleFullscreen()
   }
@@ -264,18 +300,32 @@ function onDrop(event: DragEvent) {
   const path = event.dataTransfer?.files[0]
   if (!path) return
   const tauriPath = (path as File & { path?: string }).path
-  if (tauriPath) void openDocument(tauriPath)
+  if (tauriPath) void openDroppedDocument(tauriPath)
+}
+
+async function openDroppedDocument(path: string) {
+  try {
+    const opened = await invoke<MarkdownDocument>('open_dropped_document', { path })
+    await acceptDocument(opened)
+  } catch (error) {
+    errorMessage.value = readableError(error)
+  }
 }
 
 async function onTauriDrop() {
+  if (!isTauri()) return
   const unlisten = await getCurrentWindow().onDragDropEvent((event) => {
-    if (event.payload.type === 'drop' && event.payload.paths.length) void openDocument(event.payload.paths[0])
+    if (event.payload.type === 'drop' && event.payload.paths.length) void openDroppedDocument(event.payload.paths[0])
   })
   stopDragDrop = unlisten
+  stopOpenRequest = await getCurrentWindow().listen<string>('document-open-request', (event) => {
+    void openDroppedDocument(event.payload)
+  })
 }
 
-function parentPath(path: string) {
-  return path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')))
+async function loadStartupDocument() {
+  const opened = await invoke<MarkdownDocument | null>('take_startup_document').catch(() => null)
+  if (opened) await acceptDocument(opened)
 }
 
 function readableError(error: unknown) {
@@ -288,8 +338,11 @@ function readableError(error: unknown) {
 function closeImagePreview() { imagePreview.value = '' }
 
 onMounted(() => {
-  void loadSettings()
-  void onTauriDrop()
+  if (isTauri()) {
+    void loadSettings()
+    void loadStartupDocument()
+    void onTauriDrop()
+  }
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', updateProgress)
 })
@@ -299,6 +352,7 @@ onUnmounted(() => {
   window.removeEventListener('resize', updateProgress)
   if (stopWatch) void stopWatch()
   if (stopDragDrop) stopDragDrop()
+  if (stopOpenRequest) stopOpenRequest()
   void invoke('stop_watching').catch(() => undefined)
   window.clearTimeout(refreshTimer)
   window.clearTimeout(savePositionTimer)
@@ -307,13 +361,13 @@ onUnmounted(() => {
 
 <template>
   <div class="app-shell" :class="{ 'is-fullscreen': isFullscreen, 'toc-hidden': !settings.showToc, 'info-hidden': !settings.showInfo }" @dragover.prevent @drop.prevent="onDrop">
-    <header class="topbar">
-      <div class="brand-area">
+    <header class="topbar" data-tauri-drag-region>
+      <div class="brand-area" data-tauri-drag-region>
         <div class="brand-mark"><BookOpen :size="19" :stroke-width="2.5" /></div>
         <span class="brand-name">MarkLite</span>
         <button class="icon-button panel-trigger" title="显示或隐藏目录" @click="settings.showToc = !settings.showToc"><PanelLeftClose :size="17" /></button>
       </div>
-      <div class="toolbar">
+      <div class="toolbar" data-tauri-drag-region>
         <button class="toolbar-button" @click="chooseDocument"><FolderOpen :size="19" /><span>打开文件</span></button>
         <button class="toolbar-button" :disabled="!document" @click="refreshDocument"><RefreshCw :size="18" /><span>刷新</span></button>
         <span class="toolbar-divider" />
@@ -341,7 +395,10 @@ onUnmounted(() => {
       <aside v-if="settings.showToc" class="toc-panel" :class="{ collapsed: tocCollapsed }">
         <div class="panel-heading">
           <button class="panel-heading-title" @click="tocCollapsed = !tocCollapsed"><List :size="19" /><span>目录</span></button>
-          <button class="icon-button subtle-button" :title="tocCollapsed ? '展开目录' : '收起目录'" @click="tocCollapsed = !tocCollapsed"><ChevronDown v-if="!tocCollapsed" :size="18" /><ChevronUp v-else :size="18" /></button>
+          <div class="panel-actions">
+            <button class="icon-button subtle-button" title="隐藏目录面板" @click="settings.showToc = false"><PanelLeftClose :size="16" /></button>
+            <button class="icon-button subtle-button" :title="tocCollapsed ? '展开目录' : '收起目录'" @click="tocCollapsed = !tocCollapsed"><ChevronDown v-if="!tocCollapsed" :size="18" /><ChevronUp v-else :size="18" /></button>
+          </div>
         </div>
         <nav v-if="!tocCollapsed && headings.length" class="toc-list">
           <button v-for="heading in headings" :key="heading.id" class="toc-item" :class="[`level-${heading.level}`, { active: activeHeading === heading.id }]" :style="{ '--level': heading.level - 1 }" @click="jumpTo(heading.id)">{{ heading.text }}</button>
@@ -362,7 +419,7 @@ onUnmounted(() => {
           <button class="primary-button" @click="chooseDocument"><FolderOpen :size="18" />打开 Markdown 文件</button>
           <div class="recent-list" v-if="recentDocuments.length">
             <div class="recent-heading">最近打开</div>
-            <button v-for="item in recentDocuments.slice(0, 5)" :key="item.id" class="recent-item" @click="openDocument(item.path)">
+            <button v-for="item in recentDocuments.slice(0, 5)" :key="item.id" class="recent-item" @click="openRecent(item.id)">
               <FileText :size="17" /><span>{{ item.name }}</span><time>{{ dayjs(item.modifiedAt).format('MM-DD HH:mm') }}</time>
             </button>
           </div>

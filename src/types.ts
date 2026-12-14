@@ -8,7 +8,6 @@ export interface MarkdownDocument {
 
 export interface RecentDocument {
   id: string
-  path: string
   name: string
   modifiedAt: string
 }

@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS biz_reading_state (
 
 CREATE TABLE IF NOT EXISTS sys_app_setting (
     setting_key     TEXT NOT NULL PRIMARY KEY,
-    setting_value  TEXT NOT NULL,
+    setting_value  BLOB NOT NULL,
     create_time     TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     update_time     TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     create_by       TEXT NOT NULL DEFAULT 'local',

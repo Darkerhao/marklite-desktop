@@ -1,0 +1,39 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MarkLite",
+  "version": "0.1.0",
+  "identifier": "com.jiazi.marklite",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "MarkLite",
+        "width": 1536,
+        "height": 960,
+        "minWidth": 850,
+        "minHeight": 560,
+        "decorations": false,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: blob: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "targets": "all",
+    "fileAssociations": [
+      { "ext": ["md", "markdown", "mdown", "mkd"], "name": "Markdown", "role": "Viewer" }
+    ],
+    "category": "Productivity",
+    "shortDescription": "轻量级 Markdown 阅读器",
+    "longDescription": "专注本地 Markdown 阅读与预览的桌面应用"
+  }
+}

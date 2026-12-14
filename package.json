@@ -5,9 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "typecheck": "vue-tsc --noEmit",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "desktop:build": "tauri build",
+    "release:check": "node scripts/release.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

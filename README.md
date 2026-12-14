@@ -17,6 +17,18 @@ npm run tauri dev
 npm run tauri build
 ```
 
+## 发布
+
+发布前将 `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 和 `src-tauri/Cargo.lock` 的版本改为同一个正式语义版本号，然后提交并推送对应标签。版本校验和跨平台打包由 GitHub Actions 执行。
+
+```powershell
+npm run release:check -- v0.1.0
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+标签发布流程会在 Windows、macOS 和 Linux runner 上分别执行 `npm ci` 与 `npm run desktop:build`，收集安装包后创建 GitHub Release。发布工作流需要仓库 Actions 具备 `contents: write` 权限。当前流程未配置更新签名，产物是否满足对应平台的签名和公证要求，需在平台发布前另行完成。
+
 纯前端开发预览可运行 `npm run dev`。此模式没有 Rust 命令，因此不能打开本机文件或保存阅读数据。
 
 ## 阅读功能

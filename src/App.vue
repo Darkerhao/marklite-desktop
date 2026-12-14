@@ -189,6 +189,7 @@ function applySearch() {
   preview.value.querySelectorAll('mark.search-hit').forEach((mark) => {
     mark.replaceWith(globalThis.document.createTextNode(mark.textContent ?? ''))
   })
+  preview.value.normalize()
   const query = searchQuery.value.trim()
   if (!query) {
     searchMatches.value = 0
@@ -245,6 +246,11 @@ function changeFont(amount: number) {
 function toggleFullscreen() {
   isFullscreen.value = !isFullscreen.value
   void getCurrentWindow().setFullscreen(isFullscreen.value)
+}
+
+function startWindowDrag(event: MouseEvent) {
+  if (!isTauri() || event.button !== 0 || (event.target as HTMLElement).closest('button, input, a')) return
+  void getCurrentWindow().startDragging()
 }
 
 async function copyCode(event: MouseEvent) {
@@ -361,7 +367,7 @@ onUnmounted(() => {
 
 <template>
   <div class="app-shell" :class="{ 'is-fullscreen': isFullscreen, 'toc-hidden': !settings.showToc, 'info-hidden': !settings.showInfo }" @dragover.prevent @drop.prevent="onDrop">
-    <header class="topbar" data-tauri-drag-region>
+    <header class="topbar" data-tauri-drag-region @mousedown="startWindowDrag">
       <div class="brand-area" data-tauri-drag-region>
         <div class="brand-mark"><BookOpen :size="19" :stroke-width="2.5" /></div>
         <span class="brand-name">MarkLite</span>
@@ -404,11 +410,6 @@ onUnmounted(() => {
           <button v-for="heading in headings" :key="heading.id" class="toc-item" :class="[`level-${heading.level}`, { active: activeHeading === heading.id }]" :style="{ '--level': heading.level - 1 }" @click="jumpTo(heading.id)">{{ heading.text }}</button>
         </nav>
         <div v-else-if="!tocCollapsed" class="toc-empty">打开文档后显示目录</div>
-        <div v-if="!tocCollapsed" class="toc-brand-card">
-          <div class="toc-brand-logo"><FileText :size="20" /></div>
-          <div><strong>MarkLite</strong><p>专注 Markdown，极致阅读体验</p></div>
-          <div class="mountain-art" aria-hidden="true"><span /><span /><span /></div>
-        </div>
       </aside>
 
       <section class="reading-column">

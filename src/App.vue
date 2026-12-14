@@ -39,9 +39,15 @@ let stopOpenRequest: (() => void) | undefined
 const wordCount = computed(() => document.value?.content.replace(/\s/g, '').length ?? 0)
 const modifiedLabel = computed(() => document.value ? dayjs(document.value.modifiedAt).format('YYYY-MM-DD HH:mm') : '—')
 const zoomLabel = computed(() => `${Math.round(settings.value.fontSize / defaultSettings.fontSize * 100)}%`)
+const colorScheme = window.matchMedia('(prefers-color-scheme: dark)')
+const systemTheme = ref<'light' | 'dark'>(colorScheme.matches ? 'dark' : 'light')
 const currentTheme = computed(() => settings.value.theme === 'system'
-  ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+  ? systemTheme.value
   : settings.value.theme)
+
+function onSystemThemeChange(event: MediaQueryListEvent) {
+  systemTheme.value = event.matches ? 'dark' : 'light'
+}
 
 watch(currentTheme, (theme) => {
   globalThis.document.documentElement.dataset.theme = theme
@@ -279,6 +285,9 @@ function onKeydown(event: KeyboardEvent) {
   if (modifier && event.key.toLowerCase() === 'o') {
     event.preventDefault()
     void chooseDocument()
+  } else if (modifier && event.shiftKey && event.key.toLowerCase() === 'f') {
+    event.preventDefault()
+    toggleFullscreen()
   } else if (modifier && event.key.toLowerCase() === 'f') {
     event.preventDefault()
     globalThis.document.querySelector<HTMLInputElement>('.search-input')?.focus()
@@ -294,9 +303,6 @@ function onKeydown(event: KeyboardEvent) {
   } else if (modifier && event.key === '0') {
     event.preventDefault()
     settings.value.fontSize = defaultSettings.fontSize
-  } else if (modifier && event.shiftKey && event.key.toLowerCase() === 'f') {
-    event.preventDefault()
-    toggleFullscreen()
   } else if (event.key === 'Escape' && isFullscreen.value) {
     toggleFullscreen()
   }
@@ -349,11 +355,13 @@ onMounted(() => {
     void loadStartupDocument()
     void onTauriDrop()
   }
+  colorScheme.addEventListener('change', onSystemThemeChange)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', updateProgress)
 })
 
 onUnmounted(() => {
+  colorScheme.removeEventListener('change', onSystemThemeChange)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('resize', updateProgress)
   if (stopWatch) void stopWatch()

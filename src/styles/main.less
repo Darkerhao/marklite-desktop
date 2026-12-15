@@ -62,6 +62,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .toolbar-button { height: 34px; padding: 0 9px; display: inline-flex; align-items: center; gap: 8px; border: 0; border-radius: 7px; background: transparent; cursor: pointer; white-space: nowrap; }
 .toolbar-button:hover, .icon-button:hover, .window-actions button:hover { background: var(--primary-soft); color: var(--primary); }
 .toolbar-button:disabled { opacity: .4; cursor: default; }
+.history-button:disabled { opacity: .35; cursor: default; }
 .toolbar-divider { height: 22px; width: 1px; margin: 0 4px; background: var(--line); }
 .theme-switch { height: 34px; padding: 3px; display: flex; gap: 2px; border-radius: 18px; background: var(--app-bg); }
 .theme-switch button { width: 30px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--text-secondary); cursor: pointer; }
@@ -198,6 +199,9 @@ kbd, .search-count { color: var(--muted); font-size: 11px; white-space: nowrap; 
 .is-fullscreen .topbar { display: none; }
 
 @media (max-width: 1180px) {
+  .toolbar-button span { display: none; }
+  .toolbar { gap: 4px; padding: 0 8px; }
+  .search-box { width: min(260px, 25vw); margin-left: 0; }
   .workspace { grid-template-columns: 232px minmax(300px, 1fr) 260px; }
   .brand-area { width: 232px; flex-basis: 232px; }
   .theme-switch button:last-child { display: none; }
@@ -206,6 +210,7 @@ kbd, .search-count { color: var(--muted); font-size: 11px; white-space: nowrap; 
   .info-hidden .workspace { grid-template-columns: 232px minmax(300px, 1fr); }
 }
 @media (max-width: 950px) {
+  .theme-switch { display: none; }
   .workspace { grid-template-columns: 190px minmax(300px, 1fr) 235px; }
   .brand-area { width: 190px; flex-basis: 190px; }
   .search-box { width: min(300px, 29vw); }

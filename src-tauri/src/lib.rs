@@ -24,6 +24,10 @@ enum AppError {
     Storage,
     #[error("文件不存在或无法读取")]
     File,
+    #[error("链接文件不存在或位于当前文档目录外")]
+    LinkedFile,
+    #[error("HTML 文件无法写入")]
+    Export,
     #[error("文件编码暂不支持，请另存为 UTF-8 后重试")]
     Encoding,
     #[error("本地图片路径超出当前文档目录")]
@@ -128,6 +132,29 @@ fn canonical_selected(state: &AppState, path: &str) -> Result<PathBuf, AppError>
     Err(AppError::File)
 }
 
+fn is_markdown_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "md" | "markdown" | "mdown" | "mkd"
+            )
+        })
+}
+
+fn linked_document_path(current: &Path, relative: &Path) -> Result<PathBuf, AppError> {
+    let root = current.parent().ok_or(AppError::LinkedFile)?;
+    if relative.is_absolute() {
+        return Err(AppError::LinkedFile);
+    }
+    let candidate = fs::canonicalize(root.join(relative)).map_err(|_| AppError::LinkedFile)?;
+    if !candidate.starts_with(root) || !is_markdown_path(&candidate) {
+        return Err(AppError::LinkedFile);
+    }
+    Ok(candidate)
+}
+
 fn document_from_path(path: &Path) -> Result<MarkdownDocument, AppError> {
     let bytes = fs::read(path).map_err(|_| AppError::File)?;
     let content = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
@@ -196,12 +223,7 @@ fn open_document_dialog(
     };
     let path = file.into_path().map_err(|_| AppError::File.to_string())?;
     let canonical = fs::canonicalize(path).map_err(|_| AppError::File.to_string())?;
-    let extension = canonical
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !["md", "markdown", "mdown", "mkd"].contains(&extension.as_str()) {
+    if !is_markdown_path(&canonical) {
         return Err(AppError::File.to_string());
     }
     state
@@ -221,12 +243,7 @@ fn open_dropped_document(
     state: State<'_, AppState>,
 ) -> Result<MarkdownDocument, String> {
     let canonical = fs::canonicalize(path).map_err(|_| AppError::File.to_string())?;
-    let extension = canonical
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !["md", "markdown", "mdown", "mkd"].contains(&extension.as_str()) {
+    if !is_markdown_path(&canonical) {
         return Err(AppError::File.to_string());
     }
     state
@@ -238,6 +255,42 @@ fn open_dropped_document(
     remember_path(&state, &canonical, &document.name, &document.modified_at)
         .map_err(|error| error.to_string())?;
     Ok(document)
+}
+
+#[tauri::command]
+fn open_linked_document(
+    current_path: String,
+    relative_path: String,
+    state: State<'_, AppState>,
+) -> Result<MarkdownDocument, String> {
+    let current = canonical_selected(&state, &current_path).map_err(|error| error.to_string())?;
+    let candidate = linked_document_path(&current, Path::new(&relative_path))
+        .map_err(|error| error.to_string())?;
+    state
+        .selected_paths
+        .lock()
+        .map_err(|_| AppError::File.to_string())?
+        .push(candidate.clone());
+    let document = document_from_path(&candidate).map_err(|error| error.to_string())?;
+    remember_path(&state, &candidate, &document.name, &document.modified_at)
+        .map_err(|error| error.to_string())?;
+    Ok(document)
+}
+
+#[tauri::command]
+fn export_html(app: AppHandle, suggested_name: String, html: String) -> Result<bool, String> {
+    let Some(file) = app
+        .dialog()
+        .file()
+        .add_filter("HTML", &["html"])
+        .set_file_name(suggested_name)
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    let path = file.into_path().map_err(|_| AppError::Export.to_string())?;
+    fs::write(path, html).map_err(|_| AppError::Export.to_string())?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -525,14 +578,11 @@ fn database_key(app: &AppHandle) -> Result<[u8; 32], AppError> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if let Some(path) = args.iter().skip(1).find(|value| {
-                let extension = Path::new(value)
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                ["md", "markdown", "mdown", "mkd"].contains(&extension.as_str())
-            }) {
+            if let Some(path) = args
+                .iter()
+                .skip(1)
+                .find(|value| is_markdown_path(Path::new(value)))
+            {
                 let _ = app.emit("document-open-request", path);
             }
         }))
@@ -556,13 +606,8 @@ pub fn run() {
                         .skip(1)
                         .filter_map(|arg| arg.into_string().ok())
                         .find(|value| {
-                            let extension = Path::new(value)
-                                .extension()
-                                .and_then(|ext| ext.to_str())
-                                .unwrap_or("")
-                                .to_ascii_lowercase();
-                            ["md", "markdown", "mdown", "mkd"].contains(&extension.as_str())
-                                && Path::new(value).is_file()
+                            let path = Path::new(value);
+                            is_markdown_path(path) && path.is_file()
                         })
                         .and_then(|value| fs::canonicalize(value).ok()),
                 )),
@@ -572,6 +617,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             open_document_dialog,
             open_dropped_document,
+            open_linked_document,
+            export_html,
             take_startup_document,
             read_document,
             remember_document,
@@ -592,8 +639,30 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{decrypt, encrypt};
+    use super::{decrypt, encrypt, linked_document_path};
     use rusqlite::Connection;
+    use std::{env, fs, path::Path};
+    use uuid::Uuid;
+
+    #[test]
+    fn linked_documents_stay_inside_the_current_folder() {
+        let temporary = env::temp_dir().join(format!("marklite-links-{}", Uuid::new_v4()));
+        let folder = temporary.join("docs");
+        fs::create_dir_all(folder.join("nested")).expect("document folders are created");
+        fs::write(folder.join("current.md"), "# Current").expect("current document is created");
+        fs::write(folder.join("nested/next.markdown"), "# Next")
+            .expect("linked document is created");
+        fs::write(temporary.join("outside.md"), "# Outside").expect("outside document is created");
+        fs::write(folder.join("notes.txt"), "plain text").expect("text file is created");
+
+        let current = fs::canonicalize(folder.join("current.md")).expect("current path resolves");
+        assert!(linked_document_path(&current, Path::new("nested/next.markdown")).is_ok());
+        assert!(linked_document_path(&current, Path::new("../outside.md")).is_err());
+        assert!(linked_document_path(&current, Path::new("notes.txt")).is_err());
+        assert!(linked_document_path(&current, &temporary.join("outside.md")).is_err());
+
+        fs::remove_dir_all(temporary).expect("temporary documents are removed");
+    }
 
     #[test]
     fn encrypted_payload_round_trips_and_rejects_tampering() {

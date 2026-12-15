@@ -5,7 +5,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import {
   BookOpen, FolderOpen, RefreshCw, Sun, Moon, Monitor, Search, List, ChevronDown,
-  ChevronUp, Settings2, FileText,
+  ChevronUp, ChevronLeft, ChevronRight, Download, Settings2, FileText,
   Type, Clock3, CalendarDays, Check, Copy, PanelLeftClose, PanelRightClose,
 } from 'lucide-vue-next'
 import dayjs from 'dayjs'
@@ -14,6 +14,8 @@ import { defaultSettings, type MarkdownDocument, type ReaderSettings, type Recen
 
 const document = ref<MarkdownDocument | null>(null)
 const recentDocuments = ref<RecentDocument[]>([])
+const backHistory = ref<string[]>([])
+const forwardHistory = ref<string[]>([])
 const settings = ref<ReaderSettings>({ ...defaultSettings })
 const headings = ref<ReturnType<typeof extractHeadings>>([])
 const renderedHtml = ref('')
@@ -95,7 +97,11 @@ async function openRecent(id: string) {
   }
 }
 
-async function acceptDocument(opened: MarkdownDocument, restorePosition = true) {
+async function acceptDocument(opened: MarkdownDocument, restorePosition = true, recordHistory = true) {
+  if (recordHistory && document.value && document.value.path !== opened.path) {
+    backHistory.value.push(document.value.path)
+    forwardHistory.value = []
+  }
   errorMessage.value = ''
   document.value = opened
   headings.value = extractHeadings(opened.content)
@@ -107,6 +113,56 @@ async function acceptDocument(opened: MarkdownDocument, restorePosition = true) 
   if (restorePosition) {
     const position = await invoke<number | null>('load_reading_position', { path: opened.path }).catch(() => null)
     if (position !== null && preview.value) preview.value.scrollTop = position
+  }
+}
+
+async function navigateHistory(direction: 'back' | 'forward') {
+  const source = direction === 'back' ? backHistory.value : forwardHistory.value
+  const destination = direction === 'back' ? forwardHistory.value : backHistory.value
+  const path = source.at(-1)
+  if (!path || !document.value) return
+  try {
+    const opened = await invoke<MarkdownDocument>('read_document', { path })
+    source.pop()
+    destination.push(document.value.path)
+    await acceptDocument(opened, true, false)
+  } catch (error) {
+    errorMessage.value = readableError(error)
+  }
+}
+
+async function exportHtml() {
+  if (!document.value || !preview.value) return
+  const content = preview.value.cloneNode(true) as HTMLElement
+  content.querySelectorAll('mark.search-hit').forEach((mark) => mark.replaceWith(globalThis.document.createTextNode(mark.textContent ?? '')))
+  content.querySelectorAll('[data-copy-code]').forEach((button) => button.remove())
+  content.normalize()
+
+  let styles = [...globalThis.document.styleSheets].flatMap((sheet) => {
+    try { return [...sheet.cssRules].map((rule) => rule.cssText) } catch { return [] }
+  }).join('\n')
+  for (const match of [...styles.matchAll(/url\((['"]?)([^'")]+)\1\)/g)]) {
+    const asset = match[2]
+    if (/^(?:data:|https?:|#)/i.test(asset)) continue
+    try {
+      const response = await fetch(new URL(asset, globalThis.document.baseURI))
+      if (!response.ok) continue
+      const blob = await response.blob()
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      let binary = ''
+      bytes.forEach((byte) => binary += String.fromCharCode(byte))
+      const embedded = `data:${blob.type || 'application/octet-stream'};base64,${btoa(binary)}`
+      styles = styles.replaceAll(match[0], `url("${embedded}")`)
+    } catch { /* Keep the original URL if an optional font cannot be embedded. */ }
+  }
+
+  const title = document.value.name.replace(/\.(?:md|markdown|mdown|mkd)$/i, '')
+  const escapedTitle = title.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character] ?? character)
+  const html = `<!doctype html><html lang="zh-CN" data-theme="${currentTheme.value}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapedTitle}</title><style>${styles}\nhtml,body{width:auto;height:auto;min-height:100%;overflow:visible}body{padding:32px;background:var(--reader-bg);color:var(--text)}.markdown-preview{display:block;min-height:0;overflow:visible;padding:0;margin:0 auto;user-select:text}@media print{body{padding:0}.markdown-preview{max-width:none!important}}</style></head><body><article class="markdown-preview" style="--reader-width:${settings.value.contentWidth}px;--reader-font-size:${settings.value.fontSize}px">${content.innerHTML}</article></body></html>`
+  try {
+    await invoke('export_html', { suggestedName: `${title || 'MarkLite'}.html`, html })
+  } catch (error) {
+    errorMessage.value = readableError(error)
   }
 }
 
@@ -269,7 +325,7 @@ async function copyCode(event: MouseEvent) {
   window.setTimeout(() => copied.value = false, 1400)
 }
 
-function onPreviewClick(event: MouseEvent) {
+async function onPreviewClick(event: MouseEvent) {
   const target = event.target as HTMLElement
   const link = target.closest<HTMLAnchorElement>('a[href]')
   if (!link) return
@@ -277,6 +333,24 @@ function onPreviewClick(event: MouseEvent) {
   if (/^https?:\/\//i.test(href)) {
     event.preventDefault()
     void openUrl(href)
+    return
+  }
+  if (href.startsWith('#')) return
+  const [relativePath, fragment] = href.split('#', 2)
+  if (!relativePath || !document.value) return
+  event.preventDefault()
+  try {
+    const opened = await invoke<MarkdownDocument>('open_linked_document', {
+      currentPath: document.value.path,
+      relativePath: decodeURIComponent(relativePath),
+    })
+    await acceptDocument(opened)
+    if (fragment) {
+      await nextTick()
+      jumpTo(decodeURIComponent(fragment))
+    }
+  } catch (error) {
+    errorMessage.value = readableError(error)
   }
 }
 
@@ -294,6 +368,12 @@ function onKeydown(event: KeyboardEvent) {
   } else if (modifier && event.key.toLowerCase() === 'r') {
     event.preventDefault()
     void refreshDocument()
+  } else if (event.altKey && event.key === 'ArrowLeft') {
+    event.preventDefault()
+    void navigateHistory('back')
+  } else if (event.altKey && event.key === 'ArrowRight') {
+    event.preventDefault()
+    void navigateHistory('forward')
   } else if (modifier && (event.key === '+' || event.key === '=')) {
     event.preventDefault()
     changeFont(1)
@@ -342,6 +422,8 @@ async function loadStartupDocument() {
 
 function readableError(error: unknown) {
   const message = String(error)
+  if (message.includes('链接文件')) return message
+  if (message.includes('HTML 文件')) return message
   if (message.includes('not found') || message.includes('不存在')) return '文件不存在或无法访问'
   if (message.includes('unsupported') || message.includes('编码')) return '文件编码暂不支持，请另存为 UTF-8 后重试'
   return message.includes('Tauri') ? '桌面服务暂不可用，请重新打开 MarkLite' : '无法打开此 Markdown 文件，请检查文件是否可读'
@@ -382,8 +464,11 @@ onUnmounted(() => {
         <button class="icon-button panel-trigger" title="显示或隐藏目录" @click="settings.showToc = !settings.showToc"><PanelLeftClose :size="17" /></button>
       </div>
       <div class="toolbar" data-tauri-drag-region>
-        <button class="toolbar-button" @click="chooseDocument"><FolderOpen :size="19" /><span>打开文件</span></button>
-        <button class="toolbar-button" :disabled="!document" @click="refreshDocument"><RefreshCw :size="18" /><span>刷新</span></button>
+        <button class="toolbar-button" title="打开文件" @click="chooseDocument"><FolderOpen :size="19" /><span>打开文件</span></button>
+        <button class="icon-button history-button" title="后退（Alt + ←）" :disabled="!backHistory.length" @click="navigateHistory('back')"><ChevronLeft :size="19" /></button>
+        <button class="icon-button history-button" title="前进（Alt + →）" :disabled="!forwardHistory.length" @click="navigateHistory('forward')"><ChevronRight :size="19" /></button>
+        <button class="toolbar-button" title="刷新文档" :disabled="!document" @click="refreshDocument"><RefreshCw :size="18" /><span>刷新</span></button>
+        <button class="toolbar-button" title="导出 HTML" :disabled="!document" @click="exportHtml"><Download :size="18" /><span>导出 HTML</span></button>
         <span class="toolbar-divider" />
         <div class="theme-switch" aria-label="显示主题">
           <button :class="{ selected: settings.theme === 'light' }" title="亮色" @click="settings.theme = 'light'"><Sun :size="18" /></button>

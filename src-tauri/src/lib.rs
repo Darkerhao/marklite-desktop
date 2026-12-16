@@ -91,8 +91,14 @@ struct ReaderSettings {
     theme: String,
     font_size: u8,
     content_width: u16,
+    #[serde(default = "default_sidebar_width")]
+    sidebar_width: u16,
     show_toc: bool,
     show_info: bool,
+}
+
+fn default_sidebar_width() -> u16 {
+    288
 }
 
 fn db_connection(state: &AppState) -> Result<Connection, AppError> {
@@ -467,6 +473,7 @@ fn load_settings(state: State<'_, AppState>) -> Result<ReaderSettings, String> {
             theme: "light".into(),
             font_size: 17,
             content_width: 860,
+            sidebar_width: default_sidebar_width(),
             show_toc: true,
             show_info: true,
         });
@@ -647,10 +654,21 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{decrypt, encrypt, linked_document_path};
+    use super::{decrypt, encrypt, linked_document_path, ReaderSettings};
     use rusqlite::Connection;
     use std::{env, fs, path::Path};
     use uuid::Uuid;
+
+    #[test]
+    fn existing_reader_settings_get_the_default_sidebar_width() {
+        let settings: ReaderSettings = serde_json::from_str(
+            r#"{"theme":"dark","fontSize":19,"contentWidth":920,"showToc":true,"showInfo":false}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.sidebar_width, 288);
+        assert_eq!(settings.theme, "dark");
+        assert!(!settings.show_info);
+    }
 
     #[test]
     fn linked_documents_stay_inside_the_current_folder() {

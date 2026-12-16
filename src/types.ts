@@ -23,6 +23,7 @@ export interface ReaderSettings {
   theme: 'light' | 'dark' | 'system'
   fontSize: number
   contentWidth: number
+  sidebarWidth: number
   showToc: boolean
   showInfo: boolean
 }
@@ -31,6 +32,7 @@ export const defaultSettings: ReaderSettings = {
   theme: 'light',
   fontSize: 17,
   contentWidth: 860,
+  sidebarWidth: 288,
   showToc: true,
   showInfo: true,
 }

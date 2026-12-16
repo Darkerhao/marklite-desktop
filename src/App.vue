@@ -4,7 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import {
-  BookOpen, FolderOpen, RefreshCw, Sun, Moon, Monitor, Search, List, ChevronDown,
+  BookOpen, FolderOpen, RefreshCw, Sun, Moon, Monitor, Search, ChevronDown,
   ChevronUp, ChevronLeft, ChevronRight, Download, Settings2, FileText,
   Type, Clock3, CalendarDays, Check, Copy, PanelLeftClose, PanelRightClose,
 } from 'lucide-vue-next'
@@ -25,7 +25,10 @@ const searchQuery = ref('')
 const searchMatches = ref(0)
 const searchIndex = ref(0)
 const readingProgress = ref(0)
-const tocCollapsed = ref(false)
+const selectedTab = ref<'toc' | 'recent'>()
+const sidebarTab = computed(() => selectedTab.value ?? (document.value ? 'toc' : 'recent'))
+const dragWidth = ref<number>()
+const sidebarWidth = computed(() => dragWidth.value ?? settings.value.sidebarWidth)
 const infoCollapsed = ref(false)
 const imagePreview = ref('')
 const errorMessage = ref('')
@@ -47,6 +50,37 @@ const systemTheme = ref<'light' | 'dark'>(colorScheme.matches ? 'dark' : 'light'
 const currentTheme = computed(() => settings.value.theme === 'system'
   ? systemTheme.value
   : settings.value.theme)
+
+function displayPath(path: string) {
+  return path.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '')
+}
+
+const recentItems = computed(() => recentDocuments.value.map(({ id, folder, name }) => {
+  const directory = displayPath(folder)
+  const separator = directory.startsWith('/') ? '/' : '\\'
+  const split = directory.lastIndexOf(separator)
+  const parent = directory.slice(split + 1) || directory
+  const path = directory.endsWith(separator) ? directory + name : directory + separator + name
+  return { id, name, parent, path, prefix: directory.slice(0, split), suffix: directory.slice(split) }
+}))
+const activePath = computed(() => document.value && displayPath(document.value.path))
+
+function clampWidth(width: number) {
+  return Math.min(380, Math.max(240, Math.round(width)))
+}
+
+function startResize(event: PointerEvent) {
+  const handle = event.currentTarget as HTMLElement
+  const offset = event.clientX - sidebarWidth.value
+  handle.setPointerCapture(event.pointerId)
+  handle.onpointermove = (move) => { dragWidth.value = clampWidth(move.clientX - offset) }
+  handle.onlostpointercapture = () => {
+    handle.onpointermove = null
+    settings.value.sidebarWidth = sidebarWidth.value
+    dragWidth.value = undefined
+    updateProgress()
+  }
+}
 
 function onSystemThemeChange(event: MediaQueryListEvent) {
   systemTheme.value = event.matches ? 'dark' : 'light'
@@ -457,15 +491,15 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'is-fullscreen': isFullscreen, 'toc-hidden': !settings.showToc, 'info-hidden': !settings.showInfo }" @dragover.prevent @drop.prevent="onDrop">
+  <div class="app-shell" :class="{ 'is-fullscreen': isFullscreen }" :style="{ '--sidebar-width': sidebarWidth + 'px' }" @dragover.prevent @drop.prevent="onDrop">
     <header class="topbar" data-tauri-drag-region @mousedown="startWindowDrag">
       <div class="brand-area" data-tauri-drag-region>
         <div class="brand-mark"><BookOpen :size="19" :stroke-width="2.5" /></div>
         <span class="brand-name">MarkLite</span>
-        <button class="icon-button panel-trigger" title="显示或隐藏目录" @click="settings.showToc = !settings.showToc"><PanelLeftClose :size="17" /></button>
+        <button class="icon-button panel-trigger" :title="settings.showToc ? '隐藏侧边栏' : '显示侧边栏'" @click="settings.showToc = !settings.showToc"><PanelLeftClose :size="17" /></button>
       </div>
       <div class="toolbar" data-tauri-drag-region>
-        <button class="toolbar-button" title="打开文件" @click="chooseDocument"><FolderOpen :size="19" /><span>打开文件</span></button>
+        <button class="toolbar-button open-file" title="打开文件" @click="chooseDocument"><FolderOpen :size="19" /><span>打开文件</span></button>
         <button class="icon-button history-button" title="后退（Alt + ←）" :disabled="!backHistory.length" @click="navigateHistory('back')"><ChevronLeft :size="19" /></button>
         <button class="icon-button history-button" title="前进（Alt + →）" :disabled="!forwardHistory.length" @click="navigateHistory('forward')"><ChevronRight :size="19" /></button>
         <button class="toolbar-button" title="刷新文档" :disabled="!document" @click="refreshDocument"><RefreshCw :size="18" /><span>刷新</span></button>
@@ -482,7 +516,7 @@ onUnmounted(() => {
           <span v-if="searchQuery" class="search-count">{{ searchMatches ? `${searchIndex}/${searchMatches}` : '无结果' }}</span>
           <kbd v-else>Ctrl + F</kbd>
         </div>
-        <button class="icon-button toolbar-settings" title="隐藏阅读设置" @click="settings.showInfo = !settings.showInfo"><Settings2 :size="19" /></button>
+        <button class="icon-button toolbar-settings" :title="settings.showInfo ? '隐藏阅读设置' : '显示阅读设置'" @click="settings.showInfo = !settings.showInfo"><Settings2 :size="19" /></button>
       </div>
       <div class="window-actions">
         <button title="最小化" @click="getCurrentWindow().minimize()"><span class="minimize-icon" /></button>
@@ -492,41 +526,38 @@ onUnmounted(() => {
     </header>
 
     <main class="workspace">
-      <aside v-if="settings.showToc" class="toc-panel" :class="{ collapsed: tocCollapsed }">
-        <div class="panel-heading">
-          <button class="panel-heading-title" @click="tocCollapsed = !tocCollapsed"><List :size="19" /><span>目录</span></button>
-          <div class="panel-actions">
-            <button class="icon-button subtle-button" title="隐藏目录面板" @click="settings.showToc = false"><PanelLeftClose :size="16" /></button>
-            <button class="icon-button subtle-button" :title="tocCollapsed ? '展开目录' : '收起目录'" @click="tocCollapsed = !tocCollapsed"><ChevronDown v-if="!tocCollapsed" :size="18" /><ChevronUp v-else :size="18" /></button>
-          </div>
+      <aside v-if="settings.showToc" class="toc-panel">
+        <div class="segmented-control sidebar-tabs" role="group" aria-label="侧边栏">
+          <button :class="{ selected: sidebarTab === 'toc' }" :aria-pressed="sidebarTab === 'toc'" @click="selectedTab = 'toc'">目录</button>
+          <button :class="{ selected: sidebarTab === 'recent' }" :aria-pressed="sidebarTab === 'recent'" @click="selectedTab = 'recent'">
+            最近打开 <span>{{ recentItems.length }}</span>
+          </button>
         </div>
-        <nav v-if="!tocCollapsed && headings.length" class="toc-list">
-          <button v-for="heading in headings" :key="heading.id" class="toc-item" :class="[`level-${heading.level}`, { active: activeHeading === heading.id }]" :style="{ '--level': heading.level - 1 }" @click="jumpTo(heading.id)">{{ heading.text }}</button>
+        <nav v-if="sidebarTab === 'toc'" class="sidebar-list" aria-label="目录">
+          <button v-for="heading in headings" :key="heading.id" class="toc-item" :class="['level-' + heading.level, { active: activeHeading === heading.id }]"
+            :title="heading.text" :style="{ '--level': heading.level - 1 }" @click="jumpTo(heading.id)">{{ heading.text }}</button>
+          <p v-if="!headings.length" class="sidebar-empty">{{ document ? '本文档没有标题' : '打开文档后显示目录' }}</p>
         </nav>
-        <div v-else-if="!tocCollapsed" class="toc-empty">打开文档后显示目录</div>
-        <section v-if="!tocCollapsed" class="recent-panel">
-          <div class="recent-panel-heading"><Clock3 :size="16" /><span>最近打开</span></div>
-          <div v-if="recentDocuments.length" class="recent-panel-list">
-            <button v-for="item in recentDocuments" :key="item.id" class="recent-document" :title="`${item.name}\n${item.folder}`" @click="openRecent(item.id)">
-              <FileText :size="15" /><span class="recent-document-info"><strong>{{ item.name }}</strong><small>{{ item.folder }}</small></span>
-            </button>
-          </div>
-          <div v-else class="recent-panel-empty">打开过的文件会显示在这里</div>
+        <section v-else class="sidebar-list" aria-label="最近打开">
+          <button v-for="item in recentItems" :key="item.id" class="recent-document" :title="item.path"
+            :aria-current="item.path === activePath ? 'page' : undefined" @click="openRecent(item.id)">
+            <FileText :size="16" />
+            <span class="recent-document-info">
+              <span class="recent-name"><span>{{ item.parent }}</span> / <span>{{ item.name }}</span></span>
+              <small><span>{{ item.prefix }}</span><bdi><span dir="ltr">{{ item.suffix }}</span></bdi></small>
+            </span>
+          </button>
+          <p v-if="!recentItems.length" class="sidebar-empty">打开过的文件会显示在这里</p>
         </section>
+        <div class="sidebar-resizer" role="separator" aria-label="侧边栏宽度" aria-orientation="vertical" tabindex="0"
+          aria-valuemin="240" aria-valuemax="380" :aria-valuenow="sidebarWidth" @pointerdown.left.prevent="startResize"
+          @keydown.left.prevent="settings.sidebarWidth = clampWidth(sidebarWidth - 10)"
+          @keydown.right.prevent="settings.sidebarWidth = clampWidth(sidebarWidth + 10)" />
       </aside>
 
       <section class="reading-column">
         <div v-if="!document" class="welcome-view">
-          <div class="welcome-icon"><BookOpen :size="29" /></div>
-          <h1>让阅读回归专注</h1>
-          <p>打开 Markdown 文件，开始沉浸阅读。</p>
           <button class="primary-button" @click="chooseDocument"><FolderOpen :size="18" />打开 Markdown 文件</button>
-          <div class="recent-list" v-if="recentDocuments.length">
-            <div class="recent-heading">最近打开</div>
-            <button v-for="item in recentDocuments.slice(0, 5)" :key="item.id" class="recent-item" @click="openRecent(item.id)">
-              <FileText :size="17" /><span>{{ item.name }}</span><time>{{ dayjs(item.modifiedAt).format('MM-DD HH:mm') }}</time>
-            </button>
-          </div>
           <span class="welcome-hint">支持 .md · .markdown · 拖拽文件即可打开</span>
         </div>
 

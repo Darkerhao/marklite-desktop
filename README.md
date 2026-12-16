@@ -33,6 +33,8 @@ git push origin v0.1.0
 
 ## 阅读功能
 
+- 启动时静默检查新版本，底部状态栏支持手动检查更新；发现新版可直接下载当前系统对应的安装包
+
 - 原生文件选择器、系统拖放、最近文档和文件变化自动刷新
 - Markdown / GFM、代码高亮、数学公式、Mermaid 和安全 HTML 清理
 - 本地图片与 Markdown 链接、前进后退、目录跳转、文档搜索、阅读进度和位置恢复
@@ -41,6 +43,8 @@ git push origin v0.1.0
 - 隐藏左右面板、全屏、常用键盘快捷键
 
 ## 数据与安全
+
+检查更新读取 GitHub 的公开 Release 接口，不上传文档或阅读数据。启动检查失败不会打断阅读，可点击底部“检查更新”查看结果并重试。下载交给系统默认浏览器，完成后需运行安装程序；当前不支持后台自动安装。Windows 优先保持 MSI / NSIS 安装格式，macOS 匹配芯片架构，Linux 保持 deb / rpm / AppImage 格式。纯前端预览不执行自动检查。
 
 SQLite 数据库保存在系统应用数据目录，DDL 位于 `src-tauri/migrations/0001_init.sql`。数据库不保存 Markdown 正文。最近路径、阅读位置和设置使用 AES-256-GCM 加密，随机密钥保存在 Windows Credential Manager、macOS Keychain 或 Linux Secret Service。系统凭据库不可用时，应用启动失败并报告存储错误，不会将密钥写入文件。
 

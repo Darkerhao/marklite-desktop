@@ -9,6 +9,7 @@ import {
   Type, Clock3, CalendarDays, Check, Copy, PanelLeftClose, PanelRightClose,
 } from 'lucide-vue-next'
 import dayjs from 'dayjs'
+import AppUpdates from './components/AppUpdates.vue'
 import { extractHeadings, renderMarkdown, renderMermaid } from './lib/markdown'
 import { defaultSettings, type MarkdownDocument, type ReaderSettings, type RecentDocument } from './types'
 
@@ -581,7 +582,7 @@ onUnmounted(() => {
 
     <footer class="statusbar">
       <div class="status-file"><FileText :size="16" /><span>{{ document?.name ?? '未打开文件' }}</span></div>
-      <div class="status-meta"><span>{{ wordCount.toLocaleString() }} 字</span><i /><span>阅读进度：{{ readingProgress }}%</span><i /><button @click="changeFont(1)">{{ zoomLabel }} <ChevronDown :size="14" /></button></div>
+      <div class="status-meta"><AppUpdates /><i /><span>{{ wordCount.toLocaleString() }} 字</span><i /><span>阅读进度：{{ readingProgress }}%</span><i /><button @click="changeFont(1)">{{ zoomLabel }} <ChevronDown :size="14" /></button></div>
     </footer>
 
     <div v-if="errorMessage && !document" class="toast-message">{{ errorMessage }}</div>

@@ -78,7 +78,8 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: |
           mkdir -p output
-          find src-tauri/target/release/bundle -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.tar.gz' -o -name '*.sig' \) -print0 |
+          find src-tauri/target/release/bundle -type f -name 'MarkLite[_.-]*' \
+            \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.tar.gz' -o -name '*.sig' \) -print0 |
             while IFS= read -r -d '' file; do
               base=$(basename "$file")
               cp "$file" "output/marklite-${VERSION}-${PLATFORM}-${base}"

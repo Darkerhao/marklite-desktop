@@ -15,7 +15,8 @@ export function createUpdateManifest(directory, version, repository, notes) {
   }
   const platforms = {}
   for (const [target, [platform, extension]] of Object.entries(formats)) {
-    const matches = files.filter(name => name.startsWith(`marklite-${version}-${platform}-`) && name.endsWith(extension))
+    const prefix = `marklite-${version}-${platform}-MarkLite`
+    const matches = files.filter(name => name.startsWith(prefix) && name.endsWith(extension))
     if (matches.length !== 1) throw new Error(`Expected one updater package for ${target}, found ${matches.length}`)
     const name = matches[0]
     if (!files.includes(name + '.sig')) throw new Error(`Missing signature for ${name}`)

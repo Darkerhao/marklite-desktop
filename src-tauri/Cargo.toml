@@ -1,6 +1,6 @@
 [package]
 name = "marklite"
-version = "0.1.8"
+version = "0.1.9"
 description = "Local Markdown reader"
 authors = ["MarkLite"]
 edition = "2021"

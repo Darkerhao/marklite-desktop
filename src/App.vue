@@ -504,6 +504,15 @@ onUnmounted(() => {
           <button v-for="heading in headings" :key="heading.id" class="toc-item" :class="[`level-${heading.level}`, { active: activeHeading === heading.id }]" :style="{ '--level': heading.level - 1 }" @click="jumpTo(heading.id)">{{ heading.text }}</button>
         </nav>
         <div v-else-if="!tocCollapsed" class="toc-empty">打开文档后显示目录</div>
+        <section v-if="!tocCollapsed" class="recent-panel">
+          <div class="recent-panel-heading"><Clock3 :size="16" /><span>最近打开</span></div>
+          <div v-if="recentDocuments.length" class="recent-panel-list">
+            <button v-for="item in recentDocuments" :key="item.id" class="recent-document" :title="`${item.name}\n${item.folder}`" @click="openRecent(item.id)">
+              <FileText :size="15" /><span class="recent-document-info"><strong>{{ item.name }}</strong><small>{{ item.folder }}</small></span>
+            </button>
+          </div>
+          <div v-else class="recent-panel-empty">打开过的文件会显示在这里</div>
+        </section>
       </aside>
 
       <section class="reading-column">

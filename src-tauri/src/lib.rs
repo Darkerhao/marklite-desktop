@@ -81,6 +81,7 @@ struct RecentDocument {
 struct RecentSummary {
     id: String,
     name: String,
+    folder: String,
     modified_at: String,
 }
 
@@ -351,6 +352,11 @@ fn list_recent_documents(state: State<'_, AppState>) -> Result<Vec<RecentSummary
             entry.map(|recent| RecentSummary {
                 id: recent.id,
                 name: recent.name,
+                folder: Path::new(&recent.path)
+                    .parent()
+                    .unwrap_or_else(|| Path::new(""))
+                    .to_string_lossy()
+                    .into_owned(),
                 modified_at: recent.modified_at,
             })
         })

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MarkLite",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "identifier": "com.jiazi.marklite",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -27,6 +27,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "icon": ["icons/icon.ico", "icons/icon.png"],
     "targets": "all",
     "fileAssociations": [
@@ -35,5 +36,12 @@
     "category": "Productivity",
     "shortDescription": "轻量级 Markdown 阅读器",
     "longDescription": "专注本地 Markdown 阅读与预览的桌面应用"
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc4NzI4MzUxMEVDQzk5ODUKUldTRm1jd09VWU55ZUFZZkJDM3NtQlZiOElKTmxScWdWbWtaeUxLYmhNcGd2cWh0WXN5RCtCSU4K",
+      "endpoints": ["https://github.com/Darkerhao/marklite-desktop/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
   }
 }

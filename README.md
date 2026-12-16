@@ -27,13 +27,25 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-标签发布流程会在 Windows、macOS 和 Linux runner 上分别执行 `npm ci` 与 `npm run desktop:build`，收集安装包后创建 GitHub Release。发布工作流需要仓库 Actions 具备 `contents: write` 权限。当前流程未配置更新签名，产物是否满足对应平台的签名和公证要求，需在平台发布前另行完成。
+标签发布流程会在 Windows、macOS 和 Linux runner 上分别执行 `npm ci` 与 `npm run desktop:build`，收集安装包、更新签名和 `latest.json` 后创建 GitHub Release。发布工作流需要仓库 Actions 具备 `contents: write` 权限。发布说明从上一个正式 Release 到当前标签的提交标题生成，只保留汉字内容。更新签名与操作系统的代码签名、公证是不同配置，后者仍须在对应平台发布前完成。
+
+构建更新包前，需要在仓库 Actions Secrets 配置 `TAURI_SIGNING_PRIVATE_KEY`，内容为与 `src-tauri/tauri.conf.json` 中公钥配对的私钥；有密码时同时配置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。当前配对私钥保存在开发机用户目录的 `.tauri/marklite-updater.key`，不进入仓库。请备份该私钥，后续版本沿用同一密钥。未配置签名私钥时发布构建会失败，不会生成无法校验的更新。
+
+本机打包前，在当前 PowerShell 会话设置签名私钥路径：
+
+```powershell
+$env:TAURI_SIGNING_PRIVATE_KEY = Join-Path $env:USERPROFILE '.tauri/marklite-updater.key'
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''
+npm run desktop:build
+```
+
+已发布的 0.1.7 及更早版本没有应用内安装能力。用户需要手动安装一次包含新更新器的版本，此后可在应用内更新。
 
 纯前端开发预览可运行 `npm run dev`。此模式没有 Rust 命令，因此不能打开本机文件或保存阅读数据。
 
 ## 阅读功能
 
-- 启动时静默检查新版本，底部状态栏支持手动检查更新；发现新版可直接下载当前系统对应的安装包
+- 启动时静默检查新版本，底部状态栏支持手动检查更新；展示当前版本到新版本之间的中文提交说明，支持应用内下载进度、签名校验和确认重启安装
 
 - 原生文件选择器、系统拖放、最近文档和文件变化自动刷新
 - Markdown / GFM、代码高亮、数学公式、Mermaid 和安全 HTML 清理
@@ -44,7 +56,7 @@ git push origin v0.1.0
 
 ## 数据与安全
 
-检查更新读取 GitHub 的公开 Release 接口，不上传文档或阅读数据。启动检查失败不会打断阅读，可点击底部“检查更新”查看结果并重试。下载交给系统默认浏览器，完成后需运行安装程序；当前不支持后台自动安装。Windows 优先保持 MSI / NSIS 安装格式，macOS 匹配芯片架构，Linux 保持 deb / rpm / AppImage 格式。纯前端预览不执行自动检查。
+检查更新由 Tauri 官方更新器读取 GitHub Release 的 `latest.json`，中文说明读取 GitHub 两个版本标签之间的提交记录，不上传文档或阅读数据。启动检查失败不会打断阅读，可点击底部“检查更新”查看结果并重试。点击“下载新版本”后在应用内下载并校验签名，完成后点击“重启并安装”。Windows 保持 MSI / NSIS 安装格式，安装器会退出并重新启动应用；macOS 匹配芯片架构；Linux AppImage 支持应用内更新，deb/rpm 版本提示通过系统包管理器更新。纯前端预览不执行自动检查。
 
 SQLite 数据库保存在系统应用数据目录，DDL 位于 `src-tauri/migrations/0001_init.sql`。数据库不保存 Markdown 正文。最近路径、阅读位置和设置使用 AES-256-GCM 加密，随机密钥保存在 Windows Credential Manager、macOS Keychain 或 Linux Secret Service。系统凭据库不可用时，应用启动失败并报告存储错误，不会将密钥写入文件。
 
@@ -55,6 +67,7 @@ SQLite 数据库保存在系统应用数据目录，DDL 位于 `src-tauri/migrat
 ## 验证
 
 ```powershell
+npm test
 npm run build
 cargo check --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml

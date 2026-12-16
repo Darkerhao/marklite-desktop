@@ -16,4 +16,6 @@
 
 ## 当前范围
 
+应用内更新使用 Tauri 官方 updater：Windows MSI / NSIS、macOS 两种架构和 Linux AppImage 具有对应的签名更新产物及清单。Linux deb/rpm 通过系统包管理器更新。更新签名不替代 Windows 代码签名或 macOS 公证。跨平台安装更新仍须在对应平台验收。
+
 已配置通用 Tauri 2 打包、窗口、SQLite 和系统凭据库接口。开发机目前只验证 Windows。跨平台包、签名、安装器、文件关联、命令行路径启动和双击 Markdown 的系统集成需在对应平台验收后记录结果。

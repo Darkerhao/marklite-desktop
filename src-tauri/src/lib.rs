@@ -596,6 +596,10 @@ pub fn run() {
                 .skip(1)
                 .find(|value| is_markdown_path(Path::new(value)))
             {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
                 let _ = app.emit("document-open-request", path);
             }
         }))

@@ -328,6 +328,17 @@ fn read_document(path: String, state: State<'_, AppState>) -> Result<MarkdownDoc
 }
 
 #[tauri::command]
+fn save_document(
+    path: String,
+    content: String,
+    state: State<'_, AppState>,
+) -> Result<MarkdownDocument, String> {
+    let selected = canonical_selected(&state, &path).map_err(|error| error.to_string())?;
+    fs::write(&selected, content).map_err(|_| AppError::File.to_string())?;
+    document_from_path(&selected).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn remember_document(
     path: String,
     name: String,
@@ -640,6 +651,7 @@ pub fn run() {
             export_html,
             take_startup_document,
             read_document,
+            save_document,
             remember_document,
             list_recent_documents,
             read_recent_document,

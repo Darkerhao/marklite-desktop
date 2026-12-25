@@ -6,7 +6,7 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 import {
   BookOpen, FolderOpen, RefreshCw, Sun, Moon, Monitor, Search, ChevronDown,
   ChevronUp, ChevronLeft, ChevronRight, Download, Settings2, FileText,
-  Type, Clock3, CalendarDays, Check, Copy, PanelLeftClose, PanelRightClose,
+  Type, Clock3, CalendarDays, Check, Copy, PanelLeftClose, PanelRightClose, Pencil, Save, Eye,
 } from 'lucide-vue-next'
 import dayjs from 'dayjs'
 import AppUpdates from './components/AppUpdates.vue'
@@ -20,6 +20,10 @@ const forwardHistory = ref<string[]>([])
 const settings = ref<ReaderSettings>({ ...defaultSettings })
 const headings = ref<ReturnType<typeof extractHeadings>>([])
 const renderedHtml = ref('')
+const editorContent = ref('')
+const isEditing = ref(false)
+const isSaving = ref(false)
+const isDirty = computed(() => !!document.value && editorContent.value !== document.value.content)
 const activeHeading = ref('')
 const searchQuery = ref('')
 const searchMatches = ref(0)
@@ -133,12 +137,17 @@ async function openRecent(id: string) {
 }
 
 async function acceptDocument(opened: MarkdownDocument, restorePosition = true, recordHistory = true) {
+  if (isDirty.value && (opened.path !== document.value?.path || opened.content !== document.value.content)) {
+    if (!window.confirm('当前文档有未保存修改，确定放弃修改并继续吗？')) return
+  }
   if (recordHistory && document.value && document.value.path !== opened.path) {
     backHistory.value.push(document.value.path)
     forwardHistory.value = []
   }
   errorMessage.value = ''
   document.value = opened
+  editorContent.value = opened.content
+  isEditing.value = false
   headings.value = extractHeadings(opened.content)
   await renderDocument()
   await invoke('remember_document', { path: opened.path, name: opened.name, modifiedAt: opened.modifiedAt }).catch(() => undefined)
@@ -148,6 +157,39 @@ async function acceptDocument(opened: MarkdownDocument, restorePosition = true, 
   if (restorePosition) {
     const position = await invoke<number | null>('load_reading_position', { path: opened.path }).catch(() => null)
     if (position !== null && preview.value) preview.value.scrollTop = position
+  }
+}
+
+async function saveDocument() {
+  if (!document.value || !isDirty.value || isSaving.value) return
+  isSaving.value = true
+  errorMessage.value = ''
+  try {
+    const saved = await invoke<MarkdownDocument>('save_document', {
+      path: document.value.path,
+      content: editorContent.value,
+    })
+    document.value = saved
+    editorContent.value = saved.content
+    headings.value = extractHeadings(saved.content)
+    await renderDocument()
+  } catch (error) {
+    errorMessage.value = readableError(error)
+  } finally {
+    isSaving.value = false
+  }
+}
+
+function toggleEditing() {
+  if (!document.value) return
+  isEditing.value = !isEditing.value
+  if (!isEditing.value && isDirty.value && !window.confirm('放弃尚未保存的修改吗？')) {
+    isEditing.value = true
+    return
+  }
+  if (!isEditing.value && document.value) {
+    editorContent.value = document.value.content
+    errorMessage.value = ''
   }
 }
 
@@ -248,6 +290,10 @@ async function startWatching(path: string) {
   if (stopWatch) await stopWatch()
   stopWatch = await getCurrentWindow().listen<string>('document-changed', (event) => {
     if (event.payload !== path) return
+    if (isDirty.value) {
+      errorMessage.value = '文件已被其他程序修改，当前编辑内容尚未保存。保存会覆盖磁盘上的版本。'
+      return
+    }
     window.clearTimeout(refreshTimer)
     refreshTimer = window.setTimeout(() => openDocument(path, false), 300)
   })
@@ -391,7 +437,10 @@ async function onPreviewClick(event: MouseEvent) {
 
 function onKeydown(event: KeyboardEvent) {
   const modifier = event.ctrlKey || event.metaKey
-  if (modifier && event.key.toLowerCase() === 'o') {
+  if (modifier && event.key.toLowerCase() === 's') {
+    event.preventDefault()
+    void saveDocument()
+  } else if (modifier && event.key.toLowerCase() === 'o') {
     event.preventDefault()
     void chooseDocument()
   } else if (modifier && event.shiftKey && event.key.toLowerCase() === 'f') {
@@ -503,6 +552,12 @@ onUnmounted(() => {
         <button class="icon-button history-button" title="后退（Alt + ←）" :disabled="!backHistory.length" @click="navigateHistory('back')"><ChevronLeft :size="19" /></button>
         <button class="icon-button history-button" title="前进（Alt + →）" :disabled="!forwardHistory.length" @click="navigateHistory('forward')"><ChevronRight :size="19" /></button>
         <button class="toolbar-button" title="刷新文档" :disabled="!document" @click="refreshDocument"><RefreshCw :size="18" /><span>刷新</span></button>
+        <button class="toolbar-button" :title="isEditing ? '预览文档' : '编辑 Markdown'" :disabled="!document" @click="toggleEditing">
+          <Eye v-if="isEditing" :size="18" /><Pencil v-else :size="18" /><span>{{ isEditing ? '预览' : '编辑' }}</span>
+        </button>
+        <button v-if="isEditing" class="toolbar-button save-button" title="保存（Ctrl + S）" :disabled="!isDirty || isSaving" @click="saveDocument">
+          <Save :size="18" /><span>{{ isSaving ? '保存中' : isDirty ? '保存' : '已保存' }}</span>
+        </button>
         <button class="toolbar-button" title="导出 HTML" :disabled="!document" @click="exportHtml"><Download :size="18" /><span>导出 HTML</span></button>
         <span class="toolbar-divider" />
         <div class="theme-switch" aria-label="显示主题">
@@ -564,6 +619,7 @@ onUnmounted(() => {
         <template v-else>
           <div v-if="errorMessage" class="error-banner"><span>{{ errorMessage }}</span><button @click="errorMessage = ''">关闭</button></div>
           <article
+            v-if="!isEditing"
             ref="preview"
             class="markdown-preview"
             :style="{ '--reader-width': `${settings.contentWidth}px`, '--reader-font-size': `${settings.fontSize}px` }"
@@ -571,6 +627,14 @@ onUnmounted(() => {
             @scroll.passive="updateProgress"
             @click="onPreviewClick"
             @click.capture="copyCode"
+          />
+          <textarea
+            v-else
+            v-model="editorContent"
+            class="markdown-editor"
+            aria-label="Markdown 编辑器"
+            spellcheck="false"
+            autofocus
           />
         </template>
       </section>

@@ -39,6 +39,7 @@ const errorMessage = ref('')
 const copied = ref(false)
 const isFullscreen = ref(false)
 const preview = ref<HTMLElement>()
+const editor = ref<HTMLTextAreaElement>()
 let renderVersion = 0
 let refreshTimer: number | undefined
 let savePositionTimer: number | undefined
@@ -182,6 +183,10 @@ async function saveDocument() {
 
 function toggleEditing() {
   if (!document.value) return
+  if (!isEditing.value) {
+    void enterEditing()
+    return
+  }
   isEditing.value = !isEditing.value
   if (!isEditing.value && isDirty.value && !window.confirm('放弃尚未保存的修改吗？')) {
     isEditing.value = true
@@ -191,6 +196,13 @@ function toggleEditing() {
     editorContent.value = document.value.content
     errorMessage.value = ''
   }
+}
+
+async function enterEditing() {
+  if (!document.value || isEditing.value) return
+  isEditing.value = true
+  await nextTick()
+  editor.value?.focus()
 }
 
 async function navigateHistory(direction: 'back' | 'forward') {
@@ -435,6 +447,12 @@ async function onPreviewClick(event: MouseEvent) {
   }
 }
 
+function onPreviewDoubleClick(event: MouseEvent) {
+  const target = event.target as HTMLElement
+  if (target.closest('a, button, input, img, [data-copy-code]')) return
+  void enterEditing()
+}
+
 function onKeydown(event: KeyboardEvent) {
   const modifier = event.ctrlKey || event.metaKey
   if (modifier && event.key.toLowerCase() === 's') {
@@ -627,9 +645,11 @@ onUnmounted(() => {
             @scroll.passive="updateProgress"
             @click="onPreviewClick"
             @click.capture="copyCode"
+            @dblclick="onPreviewDoubleClick"
           />
           <textarea
             v-else
+            ref="editor"
             v-model="editorContent"
             class="markdown-editor"
             aria-label="Markdown 编辑器"
@@ -660,7 +680,7 @@ onUnmounted(() => {
             </div>
           </div>
           <div class="setting-section width-setting">
-            <div class="setting-label"><h3>阅读宽度</h3><span>{{ settings.contentWidth }}px</span></div>
+            <div class="setting-label"><h3>预览宽度</h3><span>{{ settings.contentWidth }}px</span></div>
             <input v-model.number="settings.contentWidth" type="range" min="640" max="1120" step="20" />
           </div>
           <div class="setting-section progress-section">
